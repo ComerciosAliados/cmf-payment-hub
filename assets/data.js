@@ -1,7 +1,7 @@
 // Datos 100% ficticios para la demo. Nada aquí es real.
 // El estado se guarda en localStorage del navegador.
 
-const STORE_KEY = 'hubPagosDemo.v4';
+const STORE_KEY = 'hubPagosDemo.v5';
 
 const METHODS = {
   cmf: 'Tarjeta CMF',
@@ -14,6 +14,12 @@ const METHODS = {
 const CHARGE_TYPES = { pago_completo: 'Pago completo', abono: 'Abono' };
 
 const COMPANIES = ['Rapid Servicios (demo)', 'Rapid Equipos (demo)'];
+
+// Cuenta a la que el cliente transfiere por ACH. Datos FICTICIOS.
+const ACH_ACCOUNT = { bank: 'Banco General', beneficiary: 'Rapid Servicios (demo)', type: 'Cuenta Corriente', number: '00-00-00-000000-0' };
+
+// Código que el cliente escribe en el comentario de la transferencia: COB-01001 → COB01001
+const achCode = (id) => String(id).replace(/-/g, '');
 
 const ROLES = {
   admin: { name: 'Administrador', desc: 'Acceso total: usuarios, permisos, configuración y auditoría.' },
@@ -31,6 +37,7 @@ const PERMISSIONS = [
   ['gestionar_usuarios', 'Gestionar usuarios y permisos', ['admin']],
   ['ver_auditoria', 'Ver bitácora de auditoría', ['admin', 'auditor']],
   ['integraciones', 'Configurar integraciones y API', ['admin']],
+  ['conciliar_ach', 'Conciliar pagos ACH', ['admin', 'supervisor']],
 ];
 
 function can(role, perm) {
@@ -106,7 +113,26 @@ function seed() {
     if (ch.paidAt) audit.push({ at: ch.paidAt, user: 'Sistema', action: 'Pago confirmado', detail: `${ch.id} vía ${METHODS[ch.paidMethod]} · ${ch.txn}` });
     if (ch.status === 'anulado') audit.push({ at: ch.createdAt, user: 'Luis Gómez', action: 'Anuló cobro', detail: ch.id });
   });
-  return { charges, audit, seq: 1025 };
+  // ACH: un comprobante enviado por un cliente y algunas transferencias leídas del banco
+  const pend = charges.filter((c) => c.status === 'pendiente');
+  const receipts = [];
+  const movements = [];
+  if (pend[0]) {
+    Object.assign(pend[0], { status: 'procesando', paidMethod: 'ach' });
+    receipts.push({ id: 1, chargeId: pend[0].id, number: '20481736', file: null, fileName: '', status: 'pendiente', note: '', at: daysAgo(0, 8) });
+  }
+  if (pend[1]) {
+    movements.push({ id: 'BG-90012', amount: pend[1].amount, description: 'TRANSF ACH ' + pend[1].clientName.toUpperCase().slice(0, 18) + ' PAGO SERVICIO',
+      status: 'sugerido', suggested: pend[1].id, note: 'Sin código · único cobro pendiente con ese monto', at: daysAgo(0, 7) });
+  }
+  movements.push({ id: 'BG-90011', amount: 75, description: 'ACH RECIBIDO PAGO VARIOS', status: 'sin_identificar', note: 'Sin código · ningún cobro pendiente con ese monto', at: daysAgo(1, 15) });
+  const paidAch = charges.find((c) => c.status === 'pagado' && c.paidMethod === 'ach');
+  if (paidAch) {
+    paidAch.txn = 'ACH-BG-90007';
+    movements.push({ id: 'BG-90007', amount: paidAch.amount, description: 'TRANSFERENCIA ' + achCode(paidAch.id), status: 'conciliado', chargeId: paidAch.id,
+      note: 'Código + monto exacto', resolvedBy: 'Sistema', at: paidAch.paidAt });
+  }
+  return { charges, audit, receipts, movements, seq: 1025 };
 }
 
 function loadState() {

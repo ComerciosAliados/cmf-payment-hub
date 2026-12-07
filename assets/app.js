@@ -9,6 +9,7 @@ const NAV = [
   { route: 'nuevo', label: 'Nuevo cobro', icon: '＋', perm: 'crear_cobro' },
   { route: 'cobros', label: 'Cobros', icon: '≡', perm: 'ver_dashboard' },
   { route: 'clientes', label: 'Clientes', icon: '☺', perm: 'ver_clientes' },
+  { route: 'conciliacion', label: 'Conciliación ACH', icon: '⇆', perm: 'conciliar_ach' },
   { sep: 'Administración' },
   { route: 'usuarios', label: 'Usuarios y permisos', icon: '⚿', perm: 'gestionar_usuarios' },
   { route: 'auditoria', label: 'Auditoría', icon: '⌕', perm: 'ver_auditoria' },
@@ -111,7 +112,7 @@ function render() {
     log('Acceso denegado', `Intentó abrir: ${route}`);
     return;
   }
-  ({ inicio: viewDashboard, cobros: viewCharges, nuevo: viewNew, clientes: viewClients, usuarios: viewUsers, auditoria: viewAudit, integraciones: viewIntegrations })[route](view);
+  ({ inicio: viewDashboard, cobros: viewCharges, nuevo: viewNew, clientes: viewClients, usuarios: viewUsers, auditoria: viewAudit, integraciones: viewIntegrations, conciliacion: viewAch })[route](view);
   window.scrollTo(0, 0);
 }
 
@@ -156,7 +157,7 @@ function viewCharges(v) {
     <div class="card">
       <div class="toolbar">
         <input id="q" placeholder="Buscar cliente o número…">
-        <select id="f-status"><option value="">Todos los estados</option><option>pendiente</option><option>pagado</option><option>vencido</option><option>anulado</option></select>
+        <select id="f-status"><option value="">Todos los estados</option><option>pendiente</option><option>procesando</option><option>pagado</option><option>vencido</option><option>anulado</option></select>
         <select id="f-company"><option value="">Todas las empresas</option>${COMPANIES.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
       </div>
       <div class="table-wrap"><table>
@@ -332,6 +333,152 @@ function viewAudit(v) {
 }
 
 // ---------------- Integraciones ----------------
+// ---------------- Conciliación ACH ----------------
+const RECEIPT_LABEL = { pendiente: 'Por revisar', confirmado: 'Confirmado', rechazado: 'Rechazado' };
+const RECEIPT_BADGE = { pendiente: 'b-pendiente', confirmado: 'b-pagado', rechazado: 'b-anulado' };
+const MOV_LABEL = { conciliado: 'Conciliado', sugerido: 'Sugerido', sin_identificar: 'Sin identificar', ignorado: 'Ignorado' };
+const MOV_BADGE = { conciliado: 'b-pagado', sugerido: 'b-info', sin_identificar: 'b-pendiente', ignorado: 'b-anulado' };
+const OPEN_MOV = ['sugerido', 'sin_identificar'];
+const sameAmount = (a, b) => Math.abs(a - b) < 0.005;
+
+function markPaid(ch, txn, how) {
+  const at = new Date().toISOString();
+  Object.assign(ch, { status: 'pagado', paidMethod: 'ach', txn, paidAt: at });
+  state.audit.push({ at, user: me.name, action: 'Pago confirmado (ACH)', detail: `${ch.id} · ${txn} · ${how}` });
+}
+
+function viewAch(v) {
+  state.receipts = state.receipts || [];
+  state.movements = state.movements || [];
+  let part = sessionStorage.getItem('ach-part') || 'comprobantes';
+  v.innerHTML = `<div class="page-head"><div><h1>Conciliación ACH</h1>
+      <div class="muted">Los clientes transfieren a la cuenta de la empresa con el código del cobro (ej. COB01001). Aquí se revisan los comprobantes que envían y las transferencias que llegan al banco.</div></div></div>
+    <div class="ptabs"><button data-part="comprobantes">1 · Comprobantes de clientes</button><button data-part="banco">2 · Movimientos del banco</button></div>
+    <div id="part"></div>`;
+  const show = () => {
+    try { sessionStorage.setItem('ach-part', part); } catch (e) { /* ignorar */ }
+    document.querySelectorAll('[data-part]').forEach((b) => b.classList.toggle('active', b.dataset.part === part));
+    (part === 'comprobantes' ? achReceipts : achMovements)($('#part'));
+  };
+  document.querySelectorAll('[data-part]').forEach((b) => (b.onclick = () => { part = b.dataset.part; show(); }));
+  show();
+}
+
+// Parte 1: lo que el cliente reportó desde la página de pago (número de confirmación, captura o ambos)
+function achReceipts(el) {
+  let tab = 'pendiente';
+  const draw = () => {
+    const rows = state.receipts.filter((r) => r.status === tab).sort((a, b) => b.at.localeCompare(a.at));
+    const openMovs = state.movements.filter((m) => OPEN_MOV.includes(m.status));
+    el.innerHTML = `<div class="card"><div class="ptabs">${Object.entries(RECEIPT_LABEL).map(([k, n]) => `<button data-rtab="${k}" class="${k === tab ? 'active' : ''}">${n === 'Por revisar' ? n : n + 's'}</button>`).join('')}</div>
+      ${rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Recibido</th><th>Cobro</th><th class="num">Monto</th><th>Comprobante</th><th>Estado</th><th>Acción</th></tr></thead>
+        <tbody>${rows.map((r) => {
+          const c = state.charges.find((x) => x.id === r.chargeId) || {};
+          const movs = openMovs.filter((m) => sameAmount(m.amount, c.amount));
+          return `<tr><td class="small">${fmtDate(r.at, true)}</td>
+            <td><b>${esc(r.chargeId)}</b><div class="muted small">${esc(c.clientName || '')}${c.status ? ' · ' + esc(c.status) : ''}</div></td>
+            <td class="num"><b>${fmtMoney(c.amount || 0)}</b></td>
+            <td class="small">${r.number ? `N.º <b>${esc(r.number)}</b>` : '<span class="muted">Sin número</span>'}
+              ${r.file ? `<div><button class="btn btn-sm" data-view="${r.id}">Ver captura</button></div>` : r.fileName ? `<div class="muted">${esc(r.fileName)}</div>` : ''}</td>
+            <td><span class="badge ${RECEIPT_BADGE[r.status]}">${RECEIPT_LABEL[r.status]}</span><div class="muted small">${esc(r.note || '')}${r.resolvedBy ? ' · ' + esc(r.resolvedBy) : ''}</div></td>
+            <td style="min-width:220px">${r.status === 'pendiente' ? `
+              ${movs.length ? `<select data-mov="${r.id}" style="font-size:.8rem;padding:.3rem;max-width:100%"><option value="">Sin movimiento del banco</option>
+                ${movs.map((m) => `<option value="${esc(m.id)}">${esc(m.id)} · ${fmtMoney(m.amount)}</option>`).join('')}</select>` : ''}
+              <div style="display:flex;gap:.3rem;margin-top:.3rem"><button class="btn btn-sm btn-primary" data-ok="${r.id}">Confirmar pago</button>
+                <button class="btn btn-sm btn-danger" data-no="${r.id}">Rechazar</button></div>` : ''}</td></tr>`;
+        }).join('')}</tbody></table></div>`
+        : `<p class="muted">${tab === 'pendiente' ? '🎉 No hay comprobantes por revisar.' : 'Sin comprobantes.'}</p>`}
+      <p class="muted small">Un comprobante siempre lo confirma una persona: una captura se puede falsificar. Si la lectura del banco está conectada, se puede unir al movimiento con el mismo monto.</p></div>`;
+    el.querySelectorAll('[data-rtab]').forEach((b) => (b.onclick = () => { tab = b.dataset.rtab; draw(); }));
+    el.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => {
+      const r = state.receipts.find((x) => String(x.id) === b.dataset.view);
+      $('#modal-root').innerHTML = `<div class="modal-bg" id="mbg"><div class="modal" role="dialog" aria-modal="true">
+        <h3 style="margin-top:0">Comprobante de ${esc(r.chargeId)}</h3><img class="thumb" src="${esc(r.file)}" alt="Comprobante del cliente">
+        <div style="text-align:right;margin-top:.8rem"><button class="btn" id="mclose">Cerrar</button></div></div></div>`;
+      const close = () => { $('#modal-root').innerHTML = ''; };
+      $('#mclose').onclick = close;
+      $('#mbg').onclick = (e) => { if (e.target.id === 'mbg') close(); };
+    }));
+    el.querySelectorAll('[data-ok]').forEach((b) => (b.onclick = () => {
+      const r = state.receipts.find((x) => String(x.id) === b.dataset.ok);
+      const ch = state.charges.find((x) => x.id === r.chargeId);
+      const sel = el.querySelector(`[data-mov="${r.id}"]`);
+      const mov = sel && sel.value ? state.movements.find((m) => m.id === sel.value) : null;
+      if (!confirm(mov ? `¿Confirmar el pago de ${ch.id} con el movimiento ${mov.id}?` : `¿Confirmar el pago de ${ch.id}? Verifica antes que el dinero esté en la cuenta.`)) return;
+      const at = new Date().toISOString();
+      markPaid(ch, mov ? 'ACH-' + mov.id : 'COMP-' + (r.number || r.id), 'por comprobante');
+      Object.assign(r, { status: 'confirmado', resolvedBy: me.name, resolvedAt: at });
+      if (mov) Object.assign(mov, { status: 'conciliado', chargeId: ch.id, note: 'Unido al comprobante del cliente', resolvedBy: me.name });
+      saveState(state); toast(`${ch.id} pagado`); draw();
+    }));
+    el.querySelectorAll('[data-no]').forEach((b) => (b.onclick = () => {
+      const reason = prompt('¿Por qué se rechaza? El cliente verá este motivo (ej. captura ilegible, monto distinto).');
+      if (reason === null) return;
+      const r = state.receipts.find((x) => String(x.id) === b.dataset.no);
+      const ch = state.charges.find((x) => x.id === r.chargeId);
+      Object.assign(r, { status: 'rechazado', note: reason.trim(), resolvedBy: me.name, resolvedAt: new Date().toISOString() });
+      if (ch && ch.status === 'procesando' && !state.receipts.some((x) => x.chargeId === ch.id && x.status === 'pendiente')) ch.status = 'pendiente';
+      log('Rechazó comprobante ACH', `${r.chargeId}${reason ? ' · ' + reason : ''}`);
+      toast('Comprobante rechazado'); draw();
+    }));
+  };
+  draw();
+}
+
+// Parte 2: todas las transferencias leídas de la cuenta (las que llegan sin código o sin comprobante)
+function achMovements(el) {
+  let tab = 'abiertos';
+  const tabs = [['abiertos', 'Por resolver'], ['conciliado', 'Conciliados'], ['ignorado', 'Ignorados'], ['', 'Todos']];
+  const draw = () => {
+    const rows = state.movements.filter((m) => (tab === 'abiertos' ? OPEN_MOV.includes(m.status) : !tab || m.status === tab))
+      .sort((a, b) => b.at.localeCompare(a.at));
+    const pend = state.charges.filter((c) => ['pendiente', 'procesando'].includes(refreshStatus(c).status));
+    el.innerHTML = `<div class="card"><div class="ptabs">${tabs.map(([k, n]) => `<button data-mtab="${k}" class="${k === tab ? 'active' : ''}">${n}</button>`).join('')}</div>
+      ${rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Movimiento</th><th class="num">Monto</th><th>Descripción</th><th>Estado</th><th>Acción</th></tr></thead>
+        <tbody>${rows.map((m) => {
+          const open = OPEN_MOV.includes(m.status);
+          const same = pend.filter((c) => sameAmount(c.amount, m.amount));
+          return `<tr><td><b>${esc(m.id)}</b><div class="muted small">${fmtDate(m.at, true)}</div></td>
+            <td class="num"><b>${fmtMoney(m.amount)}</b></td><td class="small">${esc(m.description)}</td>
+            <td><span class="badge ${MOV_BADGE[m.status]}">${MOV_LABEL[m.status]}</span>${m.chargeId ? `<div class="small"><b>${esc(m.chargeId)}</b></div>` : ''}<div class="muted small">${esc(m.note || '')}</div></td>
+            <td style="min-width:240px">${open ? `
+              ${m.suggested && pend.some((c) => c.id === m.suggested) ? `<button class="btn btn-sm btn-primary" data-assign="${esc(m.id)}" data-charge="${esc(m.suggested)}">Confirmar con ${esc(m.suggested)}</button>`
+                : m.suggested ? `<div class="muted small">${esc(m.suggested)} ya no está pendiente: revisa si es un pago duplicado.</div>` : ''}
+              ${same.length ? `<div style="display:flex;gap:.3rem;margin-top:.3rem"><select data-sel="${esc(m.id)}" style="font-size:.8rem;padding:.3rem">
+                ${same.map((c) => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.clientName)} · ${fmtMoney(c.amount)}</option>`).join('')}</select>
+                <button class="btn btn-sm" data-assign-sel="${esc(m.id)}">Asignar</button></div>` : '<div class="muted small">Ningún cobro pendiente con ese monto</div>'}
+              <button class="btn btn-sm btn-danger" data-ignore="${esc(m.id)}" style="margin-top:.3rem">Ignorar</button>` : `<span class="muted small">${esc(m.resolvedBy || '')}</span>`}</td></tr>`;
+        }).join('')}</tbody></table></div>`
+        : `<p class="muted">${tab === 'abiertos' ? '🎉 No hay movimientos por resolver.' : 'Sin movimientos.'}</p>`}
+      <p class="muted small">En el sistema real el hub lee la cuenta cada 5 minutos con la API del banco. Las transferencias con el código y el monto exacto se concilian solas; aquí quedan las demás. Solo se puede asignar un cobro con el mismo monto.</p></div>`;
+    el.querySelectorAll('[data-mtab]').forEach((b) => (b.onclick = () => { tab = b.dataset.mtab; draw(); }));
+    const assign = (movId, chargeId) => {
+      const m = state.movements.find((x) => x.id === movId);
+      const ch = state.charges.find((x) => x.id === chargeId);
+      if (!ch || !sameAmount(ch.amount, m.amount)) return toast('El monto no coincide');
+      if (!confirm(`¿Marcar ${ch.id} como PAGADO con el movimiento ${m.id}?`)) return;
+      markPaid(ch, 'ACH-' + m.id, 'asignado a mano');
+      Object.assign(m, { status: 'conciliado', chargeId: ch.id, note: 'Asignado a mano', resolvedBy: me.name });
+      state.receipts.filter((r) => r.chargeId === ch.id && r.status === 'pendiente')
+        .forEach((r) => Object.assign(r, { status: 'confirmado', note: 'Confirmado con el movimiento ' + m.id, resolvedBy: me.name }));
+      saveState(state); toast(`${ch.id} conciliado`); draw();
+    };
+    el.querySelectorAll('[data-assign]').forEach((b) => (b.onclick = () => assign(b.dataset.assign, b.dataset.charge)));
+    el.querySelectorAll('[data-assign-sel]').forEach((b) => (b.onclick = () => assign(b.dataset.assignSel, el.querySelector(`[data-sel="${b.dataset.assignSel}"]`).value)));
+    el.querySelectorAll('[data-ignore]').forEach((b) => (b.onclick = () => {
+      const reason = prompt('¿Por qué se ignora este movimiento? (ej. pago de otro concepto)');
+      if (reason === null) return;
+      const m = state.movements.find((x) => x.id === b.dataset.ignore);
+      Object.assign(m, { status: 'ignorado', note: reason.trim() || 'Ignorado', resolvedBy: me.name });
+      log('Ignoró movimiento ACH', `${m.id}${reason ? ' · ' + reason : ''}`);
+      toast('Movimiento ignorado'); draw();
+    }));
+  };
+  draw();
+}
+
 function viewIntegrations(v) {
   v.innerHTML = `
     <div class="page-head"><div><h1>Integraciones y API</h1><div class="muted">Hoja de ruta del hub.</div></div></div>
