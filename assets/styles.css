@@ -174,3 +174,17 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .kpis { gap: .6rem; }
   .kpi { padding: .9rem; }
 }
+
+/* ACH: instrucciones de transferencia y conciliación */
+.b-procesando { background: var(--primary-soft); color: var(--primary); }
+.steps { padding-left: 1.2rem; margin: .5rem 0 1rem; }
+.steps li { margin-bottom: .9rem; line-height: 1.45; }
+.refbox { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: .45rem 0 .3rem;
+  background: var(--warn-soft); border: 1px solid #f0dc8c; border-radius: 10px; padding: .6rem .8rem; }
+.refbox span { font-size: 1.5rem; font-weight: 800; letter-spacing: .06em; }
+.ptabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; flex-wrap: wrap; }
+.ptabs button { background: none; border: none; padding: .6rem .9rem; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.ptabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
+.thumb { max-width: 100%; max-height: 65vh; border-radius: 8px; border: 1px solid var(--border); }
+.pay-error { background: var(--bad-soft); color: var(--bad); padding: .6rem .8rem; border-radius: 8px; margin: .5rem 0; font-size: .9rem; }
